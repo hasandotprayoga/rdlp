@@ -4,6 +4,11 @@ version = "0.1.0"
 edition = "2024"
 description = "Fast, lightweight video downloader (library + CLI). Rust port of selected yt-dlp extractors."
 license = "Unlicense"
+repository = "https://github.com/hasandotprayoga/rdlp"
+readme = "README.md"
+keywords = ["video", "downloader", "youtube", "yt-dlp", "tiktok"]
+categories = ["command-line-utilities", "multimedia::video"]
+exclude = [".github/"]
 default-run = "rdlp"
 
 [lib]

@@ -40,11 +40,13 @@ sudo mv rdlp /usr/local/bin/
 The binaries are not signed. On macOS, a file downloaded with a browser is
 blocked by Gatekeeper; allow it with `xattr -d com.apple.quarantine rdlp`.
 
-From source (needs Rust):
+With Rust installed, from [crates.io](https://crates.io/crates/rdlp):
 
 ```sh
-cargo install --path .
+cargo install rdlp
 ```
+
+As a library: `cargo add rdlp --no-default-features` (drops the CLI dependencies).
 
 Needs `ffmpeg` on `PATH` to merge separate video/audio streams, and `deno`
 (or node/bun) for YouTube's JavaScript challenges.
