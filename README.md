@@ -27,13 +27,13 @@ Disable with `--no-fallback`.
 Download a ready-made binary from the
 [Releases](https://github.com/hasandotprayoga/rdlp/releases) page (macOS
 Apple Silicon / Intel, Linux x86_64 static, Windows x86_64), unpack it and put
-`rdlp` somewhere on `PATH`. While the repository is private, use the GitHub CLI:
+`rdlp` somewhere on `PATH`. From a terminal:
 
 ```sh
 # macOS Apple Silicon; other targets: x86_64-apple-darwin,
 # x86_64-unknown-linux-musl, x86_64-pc-windows-msvc (.zip)
-gh release download -R hasandotprayoga/rdlp -p '*aarch64-apple-darwin.tar.gz'
-tar -xzf rdlp-*-aarch64-apple-darwin.tar.gz rdlp
+curl -fsSLO https://github.com/hasandotprayoga/rdlp/releases/download/v0.1.0/rdlp-v0.1.0-aarch64-apple-darwin.tar.gz
+tar -xzf rdlp-v0.1.0-aarch64-apple-darwin.tar.gz rdlp
 sudo mv rdlp /usr/local/bin/
 ```
 
