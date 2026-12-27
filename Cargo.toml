@@ -1,6 +1,6 @@
 [package]
 name = "rdlp"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 description = "Fast, lightweight video downloader (library + CLI). Rust port of selected yt-dlp extractors."
 license = "Unlicense"

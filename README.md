@@ -33,8 +33,8 @@ Apple Silicon / Intel, Linux x86_64 static, Windows x86_64), unpack it and put
 ```sh
 # macOS Apple Silicon; other targets: x86_64-apple-darwin,
 # x86_64-unknown-linux-musl, x86_64-pc-windows-msvc (.zip)
-curl -fsSLO https://github.com/hasandotprayoga/rdlp/releases/download/v0.1.0/rdlp-v0.1.0-aarch64-apple-darwin.tar.gz
-tar -xzf rdlp-v0.1.0-aarch64-apple-darwin.tar.gz rdlp
+curl -fsSLO https://github.com/hasandotprayoga/rdlp/releases/download/v0.2.0/rdlp-v0.2.0-aarch64-apple-darwin.tar.gz
+tar -xzf rdlp-v0.2.0-aarch64-apple-darwin.tar.gz rdlp
 sudo mv rdlp /usr/local/bin/
 ```
 
@@ -109,7 +109,7 @@ Adding a site: see [docs/EXTRACTOR_GUIDE.md](docs/EXTRACTOR_GUIDE.md).
 Bump `version` in `Cargo.toml`, commit, then push a matching tag:
 
 ```sh
-git tag v0.1.0 && git push origin v0.1.0
+git tag v0.2.0 && git push origin v0.2.0
 ```
 
 GitHub Actions (`.github/workflows/release.yml`) tests and builds every
