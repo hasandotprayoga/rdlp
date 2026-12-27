@@ -393,6 +393,7 @@ fn cwidth(c: char) -> usize {
 fn site_name(key: &str) -> &str {
     match key {
         "Youtube" => "YouTube",
+        "InstagramUser" => "Instagram",
         "Twitter" => "X",
         "XiaoHongShu" => "Xiaohongshu",
         k => k,

@@ -12,7 +12,7 @@ use std::time::Instant;
 #[derive(Parser, Debug)]
 #[command(name = "rdlp", version, about)]
 struct Cli {
-    /// Video URLs
+    /// Video URLs, or an Instagram profile for all its reels
     #[arg(required = true)]
     urls: Vec<String>,
 
@@ -43,6 +43,10 @@ struct Cli {
     /// Print the direct URL(s) of the selected format(s)
     #[arg(short = 'g', long = "get-url")]
     get_url: bool,
+
+    /// Only take the first N items of a profile (newest first)
+    #[arg(long = "playlist-end", value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
+    playlist_end: Option<u32>,
 
     /// Do not download anything
     #[arg(short = 's', long = "simulate")]
@@ -159,6 +163,7 @@ async fn run(cli: Cli) -> Result<(), String> {
         max_concurrency: cli.concurrency.map_or(16, |n| n.max(1)),
         chunk_size: parse_size(&cli.chunk_size).ok_or("invalid --http-chunk-size")?,
         retries: cli.retries,
+        playlist_end: cli.playlist_end.map(|n| n as usize),
         ytdlp_fallback: !cli.no_fallback,
         ytdlp_path: cli.ytdlp_path.clone(),
         ffmpeg_path: cli.ffmpeg.clone(),
@@ -170,8 +175,13 @@ async fn run(cli: Cli) -> Result<(), String> {
     if info_only {
         return info_only_run(&client, &cli).await;
     }
-    let parallel = (cli.parallel as usize).min(cli.urls.len()).max(1);
-    let ui = Arc::new(ui::Ui::new(cli.quiet, parallel > 1, cli.urls.len()));
+    let started = Instant::now();
+    let (urls, errors) = expand(&client, &cli).await;
+    let parallel = (cli.parallel as usize).min(urls.len()).max(1);
+    let ui = Arc::new(ui::Ui::new(cli.quiet, parallel > 1, urls.len()));
+    for (url, e) in &errors {
+        ui.error(None, url, e, cli.verbose);
+    }
     let base = DownloadOptions {
         format: cli.format.clone(),
         output: cli.output.clone(),
@@ -180,13 +190,12 @@ async fn run(cli: Cli) -> Result<(), String> {
         progress: None,
         on_event: None,
     };
-    let started = Instant::now();
-    let results: Vec<Stats> = futures_util::stream::iter(cli.urls.iter())
+    let results: Vec<Stats> = futures_util::stream::iter(urls.iter())
         .map(|url| job(&client, &cli, &base, &ui, url.as_str()))
         .buffer_unordered(parallel)
         .collect()
         .await;
-    let st = results.into_iter().fold(Stats::default(), |a, b| Stats {
+    let st = results.into_iter().fold(Stats { failed: errors.len(), ..Stats::default() }, |a, b| Stats {
         ok: a.ok + b.ok,
         skipped: a.skipped + b.skipped,
         failed: a.failed + b.failed,
@@ -197,6 +206,33 @@ async fn run(cli: Cli) -> Result<(), String> {
     }
     // errors were already shown by the UI; only the exit code is left
     if st.failed > 0 { Err(String::new()) } else { Ok(()) }
+}
+
+/// Replace profile URLs with the URLs of their posts, so that those download
+/// in parallel like URLs given on the command line.
+async fn expand(client: &Client, cli: &Cli) -> (Vec<String>, Vec<(String, rdlp::Error)>) {
+    let (mut urls, mut errors) = (Vec::new(), Vec::new());
+    for url in &cli.urls {
+        let clean = rdlp::client::clean_url(url);
+        if !rdlp::extractor::is_listing(&clean) {
+            urls.push(url.clone());
+            continue;
+        }
+        if !cli.quiet {
+            eprintln!("Listing {clean} …");
+        }
+        match client.extract(&clean).await {
+            Ok(x) => {
+                let found: Vec<String> = x.into_entries().into_iter().filter_map(|i| i.webpage_url).collect();
+                if !cli.quiet {
+                    eprintln!("Found {} videos", found.len());
+                }
+                urls.extend(found);
+            }
+            Err(e) => errors.push((clean, e)),
+        }
+    }
+    (urls, errors)
 }
 
 #[derive(Default)]
@@ -271,7 +307,7 @@ async fn info_only_run(client: &Client, cli: &Cli) -> Result<(), String> {
     let ui = ui::Ui::new(cli.quiet, false, cli.urls.len());
     let mut failed = 0;
     for url in &cli.urls {
-        let extracted = match client.extract(url).await {
+        let mut extracted = match client.extract(url).await {
             Ok(x) => x,
             Err(e) => {
                 ui.error(None, url, &e, cli.verbose);
@@ -279,6 +315,24 @@ async fn info_only_run(client: &Client, cli: &Cli) -> Result<(), String> {
                 continue;
             }
         };
+        if let Extracted::Playlist(p) = &mut extracted {
+            let entries = std::mem::take(&mut p.entries);
+            let mut resolved = futures_util::stream::iter(entries)
+                .map(|i| async {
+                    let what = i.webpage_url.clone().unwrap_or_default();
+                    (what, client.resolve(i).await)
+                })
+                .buffered(cli.parallel as usize);
+            while let Some((what, r)) = resolved.next().await {
+                match r {
+                    Ok(v) => p.entries.extend(v),
+                    Err(e) => {
+                        ui.error(None, &what, &e, cli.verbose);
+                        failed += 1;
+                    }
+                }
+            }
+        }
         if cli.dump_single_json {
             println!("{}", serde_json::to_string(&extracted).unwrap_or_default());
             continue;

@@ -59,6 +59,7 @@ pub static ALL: &[ExtractorInfo] = &[
     tiktok::DOUYIN,
     tiktok::IE,
     instagram::IE,
+    instagram::USER,
     facebook::IE,
     twitter::IE,
     threads::IE,
@@ -73,6 +74,11 @@ static COMPILED: LazyLock<Vec<Regex>> =
 /// The extractor that handles `url`, if any.
 pub fn find(url: &str) -> Option<&'static ExtractorInfo> {
     COMPILED.iter().position(|re| re.is_match(url)).map(|i| &ALL[i])
+}
+
+/// Does `url` list many posts (a profile) rather than a single one?
+pub fn is_listing(url: &str) -> bool {
+    find(url).is_some_and(|ie| ie.key == instagram::USER.key)
 }
 
 /// Captures of an extractor's own pattern against `url`.
@@ -95,6 +101,9 @@ mod tests {
             ("https://vt.tiktok.com/ZSabc/", "TikTok"),
             ("https://www.douyin.com/video/7300000000000000000", "Douyin"),
             ("https://www.instagram.com/reel/Cxyz123/", "Instagram"),
+            ("https://www.instagram.com/some.user/reel/Cxyz123/", "Instagram"),
+            ("https://www.instagram.com/some.user/", "InstagramUser"),
+            ("https://www.instagram.com/some.user/reels/?hl=en", "InstagramUser"),
             ("https://www.facebook.com/watch/?v=123", "Facebook"),
             ("https://x.com/user/status/1234567890", "Twitter"),
             ("https://www.threads.com/@user/post/DAbc123", "Threads"),

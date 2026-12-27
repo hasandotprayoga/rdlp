@@ -11,6 +11,7 @@ drop-in for common commands.
 | TikTok | works | 0.8 s vs 1.7 s |
 | Douyin | needs `--cookies` (same as yt-dlp) | – |
 | Instagram (posts, reels, carousels) | works for public posts | 0.75 s vs 2.1 s |
+| Instagram profile (all reels) | works for public accounts | – |
 | Facebook (videos, reels, watch) | works for public videos; posts/groups need cookies | 1.9 s vs 2.2 s |
 | Threads | works (yt-dlp has no Threads support) | 1.5 s |
 | X / Twitter | works (syndication API, GraphQL fallback) | 0.5 s vs 1.5 s |
@@ -63,6 +64,9 @@ rdlp -g URL                                # print direct URLs
 rdlp -o '%(uploader)s/%(title)s.%(ext)s' URL
 rdlp --cookies cookies.txt URL             # logged-in content
 rdlp -N 16 URL                             # fixed 16 connections (default: auto 8-16)
+rdlp https://www.instagram.com/USER/         # every reel of an Instagram account
+rdlp --playlist-end 20 -o '%(channel)s/%(title)s [%(id)s].%(ext)s' \
+     https://www.instagram.com/USER/reels/   # newest 20, in a folder per account
 rdlp --parallel 5 URL1 URL2 URL3 ...       # process 5 URLs at a time (default 3)
 ```
 

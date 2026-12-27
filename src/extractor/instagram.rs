@@ -1,4 +1,5 @@
-//! Instagram posts, reels and IGTV (port of yt-dlp `InstagramIE`).
+//! Instagram posts, reels and IGTV (port of yt-dlp `InstagramIE`), plus all
+//! reels of a profile ([`USER`]).
 //!
 //! Anonymous path: one POST to the web GraphQL endpoint
 //! (`PolarisLoggedOutDesktopWWWPostRootContentQuery`). Instagram accepts any
@@ -18,9 +19,19 @@ const BASE: &str = "https://www.instagram.com/";
 const APP_ID: &str = "936619743392459";
 const DOC_ID: &str = "27130156389949648";
 const FRIENDLY: &str = "PolarisLoggedOutDesktopWWWPostRootContentQuery";
+/// Placeholder; Instagram accepts any token.
+const LSD: &str = "AVqbxe3J_YA";
 const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
 
 crate::extractor!(IE, "Instagram", r"^https?://(?:www\.)?instagram\.com/(?:[^/?#]+/)?(?:p|reels?|tv)/(?P<id>[^/?#&]+)", extract);
+
+crate::extractor!(USER, "InstagramUser", r"^https?://(?:www\.)?instagram\.com/(?P<id>[A-Za-z0-9._]+)(?:/reels)?/?(?:[?#].*)?$", extract_user);
+
+const USER_KEY: &str = "InstagramUser";
+const REELS_DOC_ID: &str = "30218390884417269";
+const REELS_FRIENDLY: &str = "PolarisLoggedOutDesktopWWWProfileReelsTabContentQuery";
+/// First path segments that are site pages, not user names.
+const RESERVED: &[&str] = &["p", "tv", "reel", "reels", "explore", "accounts", "stories", "direct", "about", "legal", "developer", "web", "api"];
 
 /// Shortcode -> numeric media id (`_id_to_pk`).
 pub(crate) fn id_to_pk(shortcode: &str) -> Option<u128> {
@@ -64,7 +75,8 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
     }
 
     // 1) GraphQL with a placeholder LSD; 2) retry with a real one from the home page.
-    let mut resp = graphql(c, &pk, url, "AVqbxe3J_YA", None).await;
+    let variables = json!({ "media_id": pk });
+    let mut resp = graphql(c, FRIENDLY, DOC_ID, &variables, url, LSD, None).await;
     if resp.is_none() {
         c.debug("[Instagram] GraphQL refused the placeholder token; setting up a session");
         let home = c.text(navigate(c.get(BASE))).await?;
@@ -73,7 +85,7 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
             .or_else(|| search(r#"\["LSD",\[\],\{"token":"([^"]+)""#, &home));
         if let Some(lsd) = lsd {
             let csrf = c.cookie(BASE, "csrftoken");
-            resp = graphql(c, &pk, url, &lsd, csrf.as_deref()).await;
+            resp = graphql(c, FRIENDLY, DOC_ID, &variables, url, &lsd, csrf.as_deref()).await;
         }
     }
     let mut media = media_of(&resp).cloned();
@@ -120,6 +132,118 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
     product_to_extracted(&product, &id)
 }
 
+/// Every reel of a profile, newest first, as link entries.
+async fn extract_user(c: &Client, url: &str) -> Result<Extracted> {
+    let user = crate::extractor::match_url(&USER, url)
+        .and_then(|m| m.name("id").map(|x| x.as_str().to_string()))
+        .filter(|u| !RESERVED.contains(&u.as_str()))
+        .ok_or_else(|| Error::extract(USER_KEY, "not a profile URL"))?;
+    let limit = c.options().playlist_end.unwrap_or(usize::MAX);
+    let mut entries: Vec<Info> = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut cursor: Option<String> = None;
+    while entries.len() < limit {
+        let page = match reels_page(c, &user, cursor.as_deref()).await {
+            Ok(p) => p,
+            Err(e) if entries.is_empty() => {
+                // private accounts: only the logged-in API lists them
+                if c.cookie(BASE, "sessionid").is_none() {
+                    return Err(e);
+                }
+                c.debug(&format!("{e}; trying the logged-in API"));
+                entries = private_reels(c, &user, limit).await?;
+                break;
+            }
+            Err(e) => {
+                c.warn(&format!("the reels list of {user} is incomplete, stopped after {}: {e}", entries.len()));
+                break;
+            }
+        };
+        let (items, next) = page;
+        let before = entries.len();
+        entries.extend(items.into_iter().filter(|i| seen.insert(i.id.clone())));
+        // a page without anything new would loop forever
+        if next.is_none() || entries.len() == before {
+            break;
+        }
+        cursor = next;
+    }
+    entries.truncate(limit);
+    if entries.is_empty() {
+        return Err(Error::login(USER_KEY, format!("no reels visible for {user}; the account is private or has no reels")));
+    }
+    Ok(Extracted::Playlist(Playlist { id: user.clone(), title: Some(format!("Reels by {user}")), entries, ..Default::default() }))
+}
+
+/// One page (12 reels, fixed by the site) and the cursor of the next one.
+async fn reels_page(c: &Client, user: &str, after: Option<&str>) -> Result<(Vec<Info>, Option<String>)> {
+    let mut vars = json!({ "first": 12, "username": user });
+    if let Some(a) = after {
+        vars["after"] = a.into();
+    }
+    let referer = format!("{BASE}{user}/reels/");
+    for attempt in 0..=c.options().retries.min(3) {
+        if attempt > 0 {
+            tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
+        }
+        let Some(v) = graphql(c, REELS_FRIENDLY, REELS_DOC_ID, &vars, &referer, LSD, None).await else { continue };
+        let Some(u) = v.pointer("/data/xig_user_by_username").filter(|u| u.is_object()) else {
+            return Err(Error::extract(USER_KEY, format!("user {user} not found")));
+        };
+        if let Some(conn) = u.get("polaris_clips_connection").filter(|x| x.is_object()) {
+            return Ok(parse_reels(conn, user));
+        }
+    }
+    Err(Error::login(USER_KEY, "Instagram did not return the reels list; wait a while (rate limit) or pass cookies"))
+}
+
+fn parse_reels(conn: &Value, user: &str) -> (Vec<Info>, Option<String>) {
+    let items = conn.arr_at("/edges").iter().filter_map(|e| reel_link(e.get("node")?, user)).collect();
+    let more = conn.pointer("/page_info/has_next_page").and_then(Value::as_bool) == Some(true);
+    (items, conn.str_at("/page_info/end_cursor").filter(|_| more))
+}
+
+fn reel_link(node: &Value, user: &str) -> Option<Info> {
+    let code = node.str_at("/code")?;
+    Some(Info {
+        webpage_url: Some(format!("{BASE}reel/{code}/")),
+        id: code,
+        title: format!("Video by {user}"),
+        channel: Some(user.to_string()),
+        view_count: node.u64_at("/play_count"),
+        like_count: node.u64_at("/like_count"),
+        comment_count: node.u64_at("/comment_count"),
+        extractor: Some("instagram".into()),
+        extractor_key: Some(KEY.into()),
+        link: true,
+        ..Default::default()
+    })
+}
+
+/// Reels list through the logged-in web API (needs a `sessionid` cookie).
+async fn private_reels(c: &Client, user: &str, limit: usize) -> Result<Vec<Info>> {
+    let req = api_headers(c.get(&format!("{BASE}api/v1/users/web_profile_info/"))).query(&[("username", user)]);
+    let profile: Value = c.json(req).await?;
+    let uid = profile.str_at("/data/user/id").ok_or_else(|| Error::extract(USER_KEY, format!("user {user} not found")))?;
+    let csrf = c.cookie(BASE, "csrftoken").unwrap_or_default();
+    let (mut out, mut max_id) = (Vec::new(), String::new());
+    while out.len() < limit {
+        let req = api_headers(c.post(&format!("{BASE}api/v1/clips/user/"))).header("X-CSRFToken", csrf.as_str()).form(&[
+            ("target_user_id", uid.as_str()),
+            ("page_size", "50"),
+            ("max_id", max_id.as_str()),
+            ("include_feed_video", "true"),
+        ]);
+        let v: Value = c.json(req).await?;
+        out.extend(v.arr_at("/items").iter().filter_map(|i| reel_link(i.get("media")?, user)));
+        match v.str_at("/paging_info/max_id") {
+            Some(m) if m != max_id && v.pointer("/paging_info/more_available").and_then(Value::as_bool) == Some(true) => max_id = m,
+            _ => break,
+        }
+    }
+    Ok(out)
+}
+
 fn navigate(req: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
     crate::extractor::facebook::navigate(req)
 }
@@ -140,20 +264,20 @@ fn is_login_redirect(u: &str) -> bool {
 }
 
 /// The GraphQL response, or `None` when Instagram answered with HTML/an error.
-async fn graphql(c: &Client, pk: &str, referer: &str, lsd: &str, csrf: Option<&str>) -> Option<Value> {
-    let variables = json!({ "media_id": pk }).to_string();
+async fn graphql(c: &Client, friendly: &str, doc_id: &str, variables: &Value, referer: &str, lsd: &str, csrf: Option<&str>) -> Option<Value> {
+    let variables = variables.to_string();
     let mut req = api_headers(c.post(&format!("{BASE}api/graphql")))
-        .header("X-FB-Friendly-Name", FRIENDLY)
+        .header("X-FB-Friendly-Name", friendly)
         .header("X-FB-LSD", lsd)
         .header("X-Requested-With", "XMLHttpRequest")
         .header("Referer", referer)
         .form(&[
             ("lsd", lsd),
             ("fb_api_caller_class", "RelayModern"),
-            ("fb_api_req_friendly_name", FRIENDLY),
+            ("fb_api_req_friendly_name", friendly),
             ("server_timestamps", "true"),
             ("variables", variables.as_str()),
-            ("doc_id", DOC_ID),
+            ("doc_id", doc_id),
         ]);
     if let Some(t) = csrf {
         req = req.header("X-CSRFToken", t);
@@ -264,6 +388,21 @@ mod tests {
         assert_eq!(pk_to_id("2913440072144448240").as_deref(), Some("Chunk8-jurw"));
         assert_eq!(pk_to_id("4047106137409955034_25025320").as_deref(), Some("DgqNZbon6Ta"));
         assert_eq!(id_to_pk("bad!"), None);
+    }
+
+    #[test]
+    fn reels_list() {
+        let conn = json!({
+            "edges": [{"node": {"code": "DhTF1cXBg-z", "play_count": 7}}, {"node": {"code": null}}],
+            "page_info": {"end_cursor": "abc", "has_next_page": true}
+        });
+        let (items, next) = parse_reels(&conn, "instagram");
+        assert_eq!(items.len(), 1);
+        assert!(items[0].link);
+        assert_eq!(items[0].webpage_url.as_deref(), Some("https://www.instagram.com/reel/DhTF1cXBg-z/"));
+        assert_eq!(next.as_deref(), Some("abc"));
+        let last = json!({"edges": [], "page_info": {"end_cursor": "abc", "has_next_page": false}});
+        assert_eq!(parse_reels(&last, "instagram").1, None);
     }
 
     #[test]

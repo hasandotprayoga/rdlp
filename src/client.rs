@@ -1,7 +1,7 @@
 //! The entry point of the library: an HTTP client with cookies plus options.
 
 use crate::error::{Error, Result};
-use crate::info::Extracted;
+use crate::info::{Extracted, Info};
 use reqwest::cookie::{CookieStore, Jar};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 use reqwest::{RequestBuilder, Response};
@@ -33,6 +33,8 @@ pub struct Options {
     /// Bytes per HTTP range request.
     pub chunk_size: u64,
     pub retries: u32,
+    /// Stop after this many items of a profile listing (`None` = all).
+    pub playlist_end: Option<usize>,
     pub timeout: Duration,
     /// Use the `yt-dlp` executable for URLs no native extractor handles.
     pub ytdlp_fallback: bool,
@@ -54,6 +56,7 @@ impl Default for Options {
             max_concurrency: 16,
             chunk_size: 10 * 1024 * 1024,
             retries: 5,
+            playlist_end: None,
             timeout: Duration::from_secs(30),
             ytdlp_fallback: true,
             ytdlp_path: None,
@@ -209,6 +212,16 @@ impl Client {
                 crate::ytdlp::extract(self, url).await
             }
             None => Err(Error::Unsupported(url.into())),
+        }
+    }
+
+    /// Profile listings only carry links ([`Info::link`]), because media
+    /// URLs expire. This fetches the real item(s) behind such an entry;
+    /// anything else is returned as is.
+    pub async fn resolve(&self, info: Info) -> Result<Vec<Info>> {
+        match &info.webpage_url {
+            Some(url) if info.link => Ok(self.extract(url).await?.into_entries()),
+            _ => Ok(vec![info]),
         }
     }
 

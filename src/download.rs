@@ -132,6 +132,13 @@ pub fn output_path(info: &Info, selected: &[Format], opts: &DownloadOptions) -> 
 
 /// Download one media item.
 pub async fn download(client: &Client, info: &Info, opts: &DownloadOptions) -> Result<Downloaded> {
+    let resolved;
+    let info = if info.link {
+        resolved = client.resolve(info.clone()).await?;
+        resolved.first().ok_or_else(|| Error::Other(format!("no video found for {}", info.id)))?
+    } else {
+        info
+    };
     let selected = select_formats(client, info, &opts.format)?;
     let out = output_path(info, &selected, opts);
     if out.exists() && !opts.overwrite {

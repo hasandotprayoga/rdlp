@@ -162,6 +162,10 @@ pub struct Info {
     /// True when this item came from the yt-dlp fallback.
     #[serde(skip_serializing_if = "is_false")]
     pub via_ytdlp: bool,
+    /// Entry of a profile listing: only `webpage_url` and basic metadata are
+    /// set. Get the formats with [`Client::resolve`](crate::Client::resolve).
+    #[serde(skip)]
+    pub link: bool,
 }
 
 /// A multi-item result (carousel post, thread with several videos, playlist).
