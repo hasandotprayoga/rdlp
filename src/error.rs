@@ -19,6 +19,9 @@ pub enum Error {
     /// The content needs a logged-in session (pass cookies).
     #[error("[{extractor}] login or cookies required: {message}")]
     LoginRequired { extractor: &'static str, message: String },
+    /// The site refuses more requests from this connection for a while.
+    #[error("[{extractor}] rate limit exceeded: the site is refusing more requests from this connection for now")]
+    RateLimited { extractor: &'static str },
     #[error("requested format not available: {0}")]
     FormatNotAvailable(String),
     #[error("ffmpeg: {0}")]
@@ -61,6 +64,8 @@ impl Error {
             Some("The site's address could not be found. Check your internet connection, or the site may be blocked on this network.")
         } else if self.is_network() {
             Some("Could not connect to the site. Check your internet connection, or the site may be blocked on this network.")
+        } else if matches!(self, Error::RateLimited { .. }) {
+            Some("Wait a while before trying again. For profiles, --playlist-end N needs fewer requests.")
         } else if matches!(self, Error::LoginRequired { .. }) {
             Some("Export your browser cookies to a cookies.txt file and pass it with --cookies cookies.txt.")
         } else {

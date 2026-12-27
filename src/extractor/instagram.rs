@@ -76,7 +76,9 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
 
     // 1) GraphQL with a placeholder LSD; 2) retry with a real one from the home page.
     let variables = json!({ "media_id": pk });
-    let mut resp = graphql(c, FRIENDLY, DOC_ID, &variables, url, LSD, None).await;
+    let first = graphql(c, FRIENDLY, DOC_ID, &variables, url, LSD, None).await;
+    let limited = first.is_err();
+    let mut resp = first.unwrap_or(None);
     if resp.is_none() {
         c.debug("[Instagram] GraphQL refused the placeholder token; setting up a session");
         let home = c.text(navigate(c.get(BASE))).await?;
@@ -85,7 +87,7 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
             .or_else(|| search(r#"\["LSD",\[\],\{"token":"([^"]+)""#, &home));
         if let Some(lsd) = lsd {
             let csrf = c.cookie(BASE, "csrftoken");
-            resp = graphql(c, FRIENDLY, DOC_ID, &variables, url, &lsd, csrf.as_deref()).await;
+            resp = graphql(c, FRIENDLY, DOC_ID, &variables, url, &lsd, csrf.as_deref()).await.unwrap_or(None);
         }
     }
     let mut media = media_of(&resp).cloned();
@@ -112,6 +114,9 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
         // Last resort: the post page sometimes embeds the same query result.
         let r = c.send(navigate(c.get(&format!("{BASE}p/{id}/")))).await?;
         if is_login_redirect(r.url().as_str()) {
+            if limited {
+                return Err(Error::RateLimited { extractor: KEY });
+            }
             return Err(Error::login(
                 KEY,
                 "The webpage request was redirected to the login page. You have exceeded the rate-limit for accessing posts anonymously",
@@ -127,7 +132,11 @@ async fn extract(c: &Client, url: &str) -> Result<Extracted> {
         }
     }
     let product = media.ok_or_else(|| {
-        Error::login(KEY, "Instagram sent an empty media response; the post may be private, age-restricted or need login")
+        if limited {
+            Error::RateLimited { extractor: KEY }
+        } else {
+            Error::login(KEY, "Instagram sent an empty media response; the post may be private, age-restricted or need login")
+        }
     })?;
     product_to_extracted(&product, &id)
 }
@@ -186,7 +195,7 @@ async fn reels_page(c: &Client, user: &str, after: Option<&str>) -> Result<(Vec<
         if attempt > 0 {
             tokio::time::sleep(std::time::Duration::from_secs(1 << attempt)).await;
         }
-        let Some(v) = graphql(c, REELS_FRIENDLY, REELS_DOC_ID, &vars, &referer, LSD, None).await else { continue };
+        let Some(v) = graphql(c, REELS_FRIENDLY, REELS_DOC_ID, &vars, &referer, LSD, None).await? else { continue };
         let Some(u) = v.pointer("/data/xig_user_by_username").filter(|u| u.is_object()) else {
             return Err(Error::extract(USER_KEY, format!("user {user} not found")));
         };
@@ -194,7 +203,7 @@ async fn reels_page(c: &Client, user: &str, after: Option<&str>) -> Result<(Vec<
             return Ok(parse_reels(conn, user));
         }
     }
-    Err(Error::login(USER_KEY, "Instagram did not return the reels list; wait a while (rate limit) or pass cookies"))
+    Err(Error::login(USER_KEY, "Instagram did not return the reels list; the account may be private"))
 }
 
 fn parse_reels(conn: &Value, user: &str) -> (Vec<Info>, Option<String>) {
@@ -264,7 +273,8 @@ fn is_login_redirect(u: &str) -> bool {
 }
 
 /// The GraphQL response, or `None` when Instagram answered with HTML/an error.
-async fn graphql(c: &Client, friendly: &str, doc_id: &str, variables: &Value, referer: &str, lsd: &str, csrf: Option<&str>) -> Option<Value> {
+/// The only `Err` is [`Error::RateLimited`]; repeating the request is useless then.
+async fn graphql(c: &Client, friendly: &str, doc_id: &str, variables: &Value, referer: &str, lsd: &str, csrf: Option<&str>) -> Result<Option<Value>> {
     let variables = variables.to_string();
     let mut req = api_headers(c.post(&format!("{BASE}api/graphql")))
         .header("X-FB-Friendly-Name", friendly)
@@ -284,13 +294,18 @@ async fn graphql(c: &Client, friendly: &str, doc_id: &str, variables: &Value, re
     }
     c.debug("POST https://www.instagram.com/api/graphql");
     match c.json::<Value>(req).await {
-        Ok(v) if v.get("data").is_some() => Some(v),
-        Ok(_) => None,
+        Ok(v) if is_rate_limited(&v) => Err(Error::RateLimited { extractor: KEY }),
+        Err(Error::Status { status: 429, .. }) => Err(Error::RateLimited { extractor: KEY }),
+        Ok(v) => Ok(v.get("data").is_some().then_some(v)),
         Err(e) => {
             c.debug(&format!("[Instagram] GraphQL: {e}"));
-            None
+            Ok(None)
         }
     }
+}
+
+fn is_rate_limited(v: &Value) -> bool {
+    v.arr_at("/errors").iter().any(|e| e.u64_at("/code") == Some(1675004))
 }
 
 fn media_of(resp: &Option<Value>) -> Option<&Value> {
@@ -403,6 +418,14 @@ mod tests {
         assert_eq!(next.as_deref(), Some("abc"));
         let last = json!({"edges": [], "page_info": {"end_cursor": "abc", "has_next_page": false}});
         assert_eq!(parse_reels(&last, "instagram").1, None);
+    }
+
+    #[test]
+    fn rate_limit() {
+        let v = json!({"errors": [{"message": "Rate limit exceeded", "severity": "CRITICAL", "code": 1675004}], "extensions": {"is_final": true}});
+        assert!(is_rate_limited(&v));
+        assert!(!is_rate_limited(&json!({"data": {}, "errors": [{"code": 1}]})));
+        assert!(!is_rate_limited(&json!({"data": {}})));
     }
 
     #[test]

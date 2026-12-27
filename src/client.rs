@@ -199,8 +199,8 @@ impl Client {
                         r.finalize(ie.key, url);
                         Ok(r)
                     }
-                    // a network problem (blocked site, no connection) would fail in yt-dlp too
-                    Err(e) if self.opts.ytdlp_fallback && self.ytdlp().is_some() && !matches!(e, Error::LoginRequired { .. }) && !e.is_network() => {
+                    // a network problem (blocked site, no connection) or rate limit would fail in yt-dlp too
+                    Err(e) if self.opts.ytdlp_fallback && self.ytdlp().is_some() && !matches!(e, Error::LoginRequired { .. } | Error::RateLimited { .. }) && !e.is_network() => {
                         self.warn(&format!("{e}; falling back to yt-dlp"));
                         crate::ytdlp::extract(self, url).await
                     }
